@@ -24,7 +24,8 @@ const N = ROSTER.length;
 
 const tokenFor = email => crypto.createHmac('sha256', SECRET).update(email).digest('hex').slice(0, 24);
 const seatByToken = t => { const r = ROSTER.find(r => tokenFor(r.email) === t); return r ? r.seat : -1; };
-const KICKED = new Set();   // seats the host removed; they can't rejoin until allowed back
+const ACTIVE = new Set([0]); // seats the host has put at the table; everyone else is hidden and their link waits
+const KICKED = new Set();     // seats the host removed (for the message they see)
 const HOST = 0;             // the first player in PLAYERS is the host (can kick from the table)
 
 // ---------- web ----------
@@ -37,29 +38,29 @@ app.get('/admin', (req, res) => {
   const base = `${req.headers['x-forwarded-proto'] || req.protocol}://${req.get('host')}`;
   const esc = t => String(t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const k = encodeURIComponent(req.query.key);
-  const btn = r => r.seat === HOST ? '<small>host</small>' : KICKED.has(r.seat)
-    ? `<form method=post action="/admin/kick?key=${k}&seat=${r.seat}&back=1"><button style="background:#16a34a">Allow back</button></form>`
+  const btn = r => r.seat === HOST ? '<small>host</small>' : !ACTIVE.has(r.seat)
+    ? `<form method=post action="/admin/kick?key=${k}&seat=${r.seat}&back=1"><button style="background:#16a34a">Add to table</button></form>`
     : `<form method=post action="/admin/kick?key=${k}&seat=${r.seat}" onsubmit="return confirm('Kick ${esc(r.name).replace(/'/g, '')} from the table?')"><button>Kick</button></form>`;
-  const rows = ROSTER.map(r => `<tr><td>${r.seat + 1}</td><td>${esc(r.name)}${KICKED.has(r.seat) ? ' <b style="color:#f87171">(kicked)</b>' : ''}</td><td>${esc(r.email)}</td><td><input readonly value="${base}/?t=${tokenFor(r.email)}" onclick="this.select()"></td><td>${btn(r)}</td></tr>`).join('');
+  const rows = ROSTER.map(r => `<tr><td>${r.seat + 1}</td><td>${esc(r.name)}${ACTIVE.has(r.seat) ? ' <b style="color:#4ade80">(at the table)</b>' : ' <span style="opacity:.6">(not at the table)</span>'}</td><td>${esc(r.email)}</td><td><input readonly value="${base}/?t=${tokenFor(r.email)}" onclick="this.select()"></td><td>${btn(r)}</td></tr>`).join('');
   res.send(`<!doctype html><meta name=viewport content="width=device-width,initial-scale=1"><title>X Poker invites</title>
 <style>body{font:15px system-ui;background:#140a2e;color:#fff;padding:24px}table{border-collapse:collapse;width:100%}td,th{padding:8px;border-bottom:1px solid #fff2;text-align:left}input{width:100%;font:13px monospace;padding:6px}button{background:#dc2626;color:#fff;border:0;border-radius:8px;padding:7px 14px;font-weight:700;cursor:pointer}form{margin:0}</style>
 <h2>X Poker — personal invite links</h2><p>Send each player only their own link. Anyone with a link plays as that person.</p>
 <table><tr><th>#</th><th>Name</th><th>Email</th><th>Link</th><th></th></tr>${rows}</table>
-<p style="opacity:.7;font-size:13px">Kick removes a player from the table right away (folds their hand, cuts their video). Their buy-ins stay in Settle up. Allow back lets them rejoin with the same link.</p>`);
+<p style="opacity:.7;font-size:13px">Only players you add are at the table; everyone else is hidden and their link waits. Add to table lets them in with their link. Kick removes them right away (folds their hand, cuts their video, hides their seat). Their buy-ins stay in Settle up.</p>`);
 });
 
 app.post('/admin/kick', (req, res) => {
   if (String(req.query.key || '').trim() !== String(ADMIN_KEY).trim()) return res.status(403).send('Wrong key');
   const seat = Number(req.query.seat);
   if (!Number.isInteger(seat) || seat < 0 || seat >= N) return res.status(400).send('Bad seat');
-  if (req.query.back === '1') allowBack(seat); else kick(seat);
+  if (req.query.back === '1') addToTable(seat); else kick(seat);
   res.redirect('/admin?key=' + encodeURIComponent(req.query.key));
 });
 
 app.get('/api/lk-token', async (req, res) => {
   const seat = seatByToken(String(req.query.t || ''));
   if (seat < 0) return res.status(403).json({ error: 'bad link' });
-  if (KICKED.has(seat)) return res.status(403).json({ error: 'kicked' });
+  if (!ACTIVE.has(seat)) return res.status(403).json({ error: 'not at the table' });
   if (!LK_URL || !LK_KEY || !LK_SECRET) return res.json({ error: 'video not set up' });
   const at = new AccessToken(LK_KEY, LK_SECRET, { identity: 'seat' + seat, name: ROSTER[seat].name, ttl: '12h' });
   at.addGrant({ roomJoin: true, room: 'xpoker', canPublish: true, canSubscribe: true });
@@ -235,7 +236,7 @@ function view(seat) {
     running: !!S.inPlay, turnLeft: S.actor >= 0 ? Math.max(0, S.turnEnds - Date.now()) : 0, sb: SB, bb: BB, minBuyin: MIN_BUYIN, paid: S.paid,
     seats: P.map(p => ({
       name: p.name, email: p.email, chips: p.chips, bought: p.bought, rebuys: p.rebuys, pending: p.pending, online: p.online > 0,
-      bet: p.bet, total: p.total, folded: p.folded, allIn: p.allIn, inHand: p.inHand, last: p.last, startChips: p.startChips, kicked: KICKED.has(p.seat), sitOut: p.sitOut, pre: p.seat === seat ? p.pre : '',
+      bet: p.bet, total: p.total, folded: p.folded, allIn: p.allIn, inHand: p.inHand, last: p.last, startChips: p.startChips, active: ACTIVE.has(p.seat), sitOut: p.sitOut, pre: p.seat === seat ? p.pre : '',
       hole: (p.seat === seat || p.show) ? p.hole : (p.inHand && !p.folded ? p.hole.map(() => 'back') : []),
     })),
   };
@@ -244,9 +245,9 @@ function broadcast() { for (const [, s] of io.of('/').sockets) if (s.data.seat >
 
 // ---------- kick ----------
 function kick(seat) {
-  if (seat === HOST || KICKED.has(seat)) return;
+  if (seat === HOST || !ACTIVE.has(seat)) return;
   const p = P[seat];
-  KICKED.add(seat); p.sitOut = true; p.pre = '';
+  ACTIVE.delete(seat); KICKED.add(seat); p.sitOut = true; p.pre = '';
   if (S.inPlay && inHand(p)) {
     if (S.actor === seat && !S.dealing) act(seat, 'fold');
     else {
@@ -263,16 +264,17 @@ function kick(seat) {
   }
   broadcast();
 }
-function allowBack(seat) {
-  if (!KICKED.delete(seat)) return;
-  P[seat].sitOut = false; S.msg = `${P[seat].name} can rejoin`; broadcast(); maybeStart();
+function addToTable(seat) {
+  if (ACTIVE.has(seat)) return;
+  ACTIVE.add(seat); KICKED.delete(seat);
+  P[seat].sitOut = false; S.msg = `${P[seat].name} joined the table list`; broadcast(); maybeStart();
 }
 
 // ---------- connections ----------
 io.use((socket, next) => {
   const seat = seatByToken(String(socket.handshake.auth?.t || ''));
   if (seat < 0) return next(new Error('bad link'));
-  if (KICKED.has(seat)) return next(new Error('kicked'));
+  if (!ACTIVE.has(seat)) return next(new Error(KICKED.has(seat) ? 'kicked' : 'not seated'));
   socket.data.seat = seat; next();
 });
 
@@ -329,7 +331,7 @@ io.on('connection', socket => {
     S.paid[m.key] = !!m.val; broadcast();
   });
 
-  socket.on('disconnect', () => { if (!KICKED.has(seat)) p.online = Math.max(0, p.online - 1); broadcast(); });
+  socket.on('disconnect', () => { if (ACTIVE.has(seat)) p.online = Math.max(0, p.online - 1); broadcast(); });
 });
 
 const PORT = process.env.PORT || 3000;

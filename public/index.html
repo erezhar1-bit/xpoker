@@ -408,8 +408,9 @@ if(token)history.replaceState(null,'',location.pathname);
 if(!token){gate('Open X Poker from your personal invite link. Ask the host to send it to you.');}
 const socket=token?io({auth:{t:token}}):null;
 if(socket){
-  socket.on('connect_error',e=>gate(e&&e.message==='kicked'?'The host removed you from the table.':'This invite link is not valid. Ask the host for your personal link.'));
-  socket.on('kicked',()=>{socket.io.opts.reconnection=false;gate('The host removed you from the table.')});
+  socket.on('connect_error',e=>{const m=e&&e.message;if(m==='kicked'||m==='not seated')setTimeout(()=>socket.connect(),5000);gate(m==='kicked'?'The host removed you from the table.':m==='not seated'?'The host hasn\'t added you to the table yet. Keep this page open, it will let you in once you\'re added.':'This invite link is not valid. Ask the host for your personal link.')});
+  socket.on('connect',()=>$('gate').classList.remove('on'));
+  socket.on('kicked',()=>{gate('The host removed you from the table.');setTimeout(()=>socket.connect(),5000)});
   socket.on('hello',h=>{me=h.seat;roster=h.roster;N=roster.length;videoOn=h.video;buildSeats();setTarget(me===0?1:0);if(videoOn)joinVideo()});
   socket.on('state',s=>{ST=s;render()});
   socket.on('react',m=>react(m.from,m.to,m.e));
@@ -468,7 +469,8 @@ function render(){
   s.seats.forEach((p,i)=>{
     const el=$('s'+i);if(!el)return;
     $('ch'+i).textContent=p.bought===0?'No chips':p.allIn&&p.inHand&&!p.folded?'All in':$$(p.chips);
-    $('lv'+i).textContent=p.kicked?'Removed':p.sitOut?'Sitting out':i===me?'You':p.online?'Live':'Away';
+    el.style.display=p.active?'':'none';['tc','bt','dl'].forEach(k=>{const x=$(k+i);if(x&&!p.active)x.style.display='none'});if(!p.active)return;
+    $('lv'+i).textContent=p.sitOut?'Sitting out':i===me?'You':p.online?'Live':'Away';
     el.classList.toggle('out',!p.online||p.sitOut||(p.folded&&s.handNo>0));
     const on=i===s.actor;if(on!==el.classList.contains('turn')){el.classList.toggle('turn',on);if(on)el.style.setProperty('--t',(s.turnLeft||15000)+'ms')}
     setH($('tc'+i),p.folded?'':p.hole.map(c=>cardHTML(c,'tc')).join(''));
