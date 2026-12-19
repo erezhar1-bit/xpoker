@@ -234,6 +234,7 @@ header{display:flex;align-items:center;justify-content:space-between;gap:12px;ma
 .react>*{flex:none}
 .react .lab{color:var(--mut);font-size:13px;margin-inline-end:4px}
 .react .lab b{color:var(--ink)}
+.react button.kick{font:700 12px/1 Sora;color:#fff;background:#b91c1c;border-color:#ef444488;order:99}
 .react button{background:var(--glass);border:1px solid var(--edge);font-size:20px;min-width:44px;min-height:40px;padding:0 9px;border-radius:12px;backdrop-filter:blur(10px)}
 .react button.t{font:700 11px/1 Sora;color:var(--or2)}
 .react button:hover{border-color:#ff7a1a88}
@@ -325,7 +326,7 @@ header{display:flex;align-items:center;justify-content:space-between;gap:12px;ma
       <form id="chatF"><input id="chatIn" maxlength="200" placeholder="Message the table…" autocomplete="off" aria-label="Chat message"><button>Send</button></form>
     </div>
   </div>
-  <div class="react" id="react"><span class="lab">React to <b id="tgtName">Maya</b></span></div>
+  <div class="react" id="react"><span class="lab">React to <b id="tgtName">Maya</b></span><button class="kick" id="kickBtn" style="display:none">Kick</button></div>
 </div>
 <style>
 .settleb{min-height:34px;padding:0 14px;border-radius:999px;background:linear-gradient(180deg,#2bd46a,#16a34a);font-size:13px}
@@ -407,7 +408,8 @@ if(token)history.replaceState(null,'',location.pathname);
 if(!token){gate('Open X Poker from your personal invite link. Ask the host to send it to you.');}
 const socket=token?io({auth:{t:token}}):null;
 if(socket){
-  socket.on('connect_error',()=>gate('This invite link is not valid. Ask the host for your personal link.'));
+  socket.on('connect_error',e=>gate(e&&e.message==='kicked'?'The host removed you from the table.':'This invite link is not valid. Ask the host for your personal link.'));
+  socket.on('kicked',()=>{socket.io.opts.reconnection=false;gate('The host removed you from the table.')});
   socket.on('hello',h=>{me=h.seat;roster=h.roster;N=roster.length;videoOn=h.video;buildSeats();setTarget(me===0?1:0);if(videoOn)joinVideo()});
   socket.on('state',s=>{ST=s;render()});
   socket.on('react',m=>react(m.from,m.to,m.e));
@@ -437,7 +439,8 @@ function buildSeats(){
   $('cam').onclick=e=>{e.stopPropagation();toggleCam()};$('mic').onclick=e=>{e.stopPropagation();toggleMic()};
   placeSeats();fitScreen();
 }
-function setTarget(i){target=i;document.querySelectorAll('.seat').forEach((s,k)=>s.classList.toggle('tgt',k===i&&i!==me));$('tgtName').textContent=i===me?'yourself':(roster[i]?.name||'')}
+function setTarget(i){target=i;document.querySelectorAll('.seat').forEach((s,k)=>s.classList.toggle('tgt',k===i&&i!==me));$('tgtName').textContent=i===me?'yourself':(roster[i]?.name||'');
+  const kb=$('kickBtn');if(kb){kb.style.display=me===0&&i!==me?'':'none';kb.textContent='Kick '+(roster[i]?.name||'')}}
 
 function cardHTML(c,cls=''){if(!c)return `<div class="c ph ${cls}"></div>`;if(c==='back')return `<div class="c back ${cls}"></div>`;
   const red=c.s===1||c.s===2,hi=(ST?.winCards||[]).some(w=>w.r===c.r&&w.s===c.s)?'hi':'';
@@ -465,7 +468,7 @@ function render(){
   s.seats.forEach((p,i)=>{
     const el=$('s'+i);if(!el)return;
     $('ch'+i).textContent=p.bought===0?'No chips':p.allIn&&p.inHand&&!p.folded?'All in':$$(p.chips);
-    $('lv'+i).textContent=p.sitOut?'Sitting out':i===me?'You':p.online?'Live':'Away';
+    $('lv'+i).textContent=p.kicked?'Removed':p.sitOut?'Sitting out':i===me?'You':p.online?'Live':'Away';
     el.classList.toggle('out',!p.online||p.sitOut||(p.folded&&s.handNo>0));
     const on=i===s.actor;if(on!==el.classList.contains('turn')){el.classList.toggle('turn',on);if(on)el.style.setProperty('--t',(s.turnLeft||15000)+'ms')}
     setH($('tc'+i),p.folded?'':p.hole.map(c=>cardHTML(c,'tc')).join(''));
@@ -513,6 +516,7 @@ $('bRaise').onclick=()=>send('raise',+$('rAmt').value);
 $('bAll').onclick=()=>{const my=ST.seats[me];send('raise',my.bet+my.chips)};
 document.querySelectorAll('#opts [data-pre]').forEach(x=>x.onchange=()=>socket&&socket.emit('pre',{val:x.checked?x.dataset.pre:''}));
 $('chatF').onsubmit=e=>{e.preventDefault();const v=$('chatIn').value.trim();if(v&&socket)socket.emit('chat',{t:v});$('chatIn').value=''};
+$('kickBtn').onclick=()=>{const n=roster[target]?.name;if(socket&&target!==me&&confirm('Kick '+n+' from the table? Their hand is folded and their buy-ins stay in Settle up.'))socket.emit('kick',{seat:target})};
 $('sitOut').onchange=()=>socket&&socket.emit('sitout',{val:$('sitOut').checked});
 $('rAmt').oninput=()=>$('rOut').textContent=$$(+$('rAmt').value);
 document.querySelectorAll('.presets button').forEach(b=>b.onclick=()=>{const r=$('rAmt'),f=b.dataset.p;
@@ -567,7 +571,7 @@ function crown(i){const[x,y,v]=center(i);const d=make('👑',x,y-v.height/2);d.a
 function confetti(i){const[x,y]=center(i);for(let k=0;k<28;k++){const c=document.createElement('div');c.className='conf';c.style.background=['#ff7a1a','#22c55e','#ffd34d','#fff'][k%4];c.style.left=x+'px';c.style.top=y+'px';$('fx').append(c);
   const a=Math.random()*Math.PI*2,r=60+Math.random()*90;c.animate([{transform:'translate(0,0) rotate(0)',opacity:1},{transform:`translate(${Math.cos(a)*r}px,${Math.sin(a)*r-40}px) rotate(${Math.random()*720}deg)`,opacity:1,offset:.6},{transform:`translate(${Math.cos(a)*r}px,${Math.sin(a)*r+80}px) rotate(${Math.random()*900}deg)`,opacity:0}],{duration:1600+Math.random()*600,easing:'cubic-bezier(.2,.7,.4,1)'}).onfinish=()=>c.remove()}}
 $('react').insertAdjacentHTML('beforeend',REACTS.map(e=>`<button class="${e.length>3?'t':''}" data-e="${e}" aria-label="Send ${e}">${e}</button>`).join(''));
-$('react').querySelectorAll('button').forEach(b=>b.onclick=()=>socket&&socket.emit('react',{to:target,e:b.dataset.e}));
+$('react').querySelectorAll('button[data-e]').forEach(b=>b.onclick=()=>socket&&socket.emit('react',{to:target,e:b.dataset.e}));
 
 // ---------- live video and voice (LiveKit) ----------
 const L=window.LivekitClient;
