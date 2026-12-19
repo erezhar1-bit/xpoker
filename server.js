@@ -54,8 +54,9 @@ const server = http.createServer(app);
 const io = new Server(server);
 
 // ---------- poker ----------
-const P = ROSTER.map(r => ({ ...r, chips: 0, bought: 0, rebuys: 0, pending: 0, online: 0, hole: [], bet: 0, total: 0, folded: true, allIn: false, acted: false, inHand: false, last: '', show: false, startChips: 0 }));
+const P = ROSTER.map(r => ({ ...r, chips: 0, bought: 0, rebuys: 0, pending: 0, online: 0, hole: [], bet: 0, total: 0, folded: true, allIn: false, acted: false, inHand: false, last: '', show: false, startChips: 0, sitOut: false, pre: '' }));
 const S = { handNo: 0, dealer: -1, actor: -1, street: 0, curBet: 0, minR: BB, board: [], deck: [], running: false, dealing: false, msg: 'Waiting for players to buy in', winners: [], turnEnds: 0, paid: {} };
+const CHAT = [];
 let turnTimer = null, flowTimer = null;
 
 function eval5(cs) {
@@ -98,7 +99,7 @@ function shuffle() {
 
 function maybeStart() {
   if (S.running) return;
-  const ready = P.filter(p => (p.chips + p.pending) > 0 && p.online > 0).length;
+  const ready = P.filter(p => (p.chips + p.pending) > 0 && p.online > 0 && !p.sitOut).length;
   if (ready < 2) { S.msg = 'Waiting for at least 2 players with chips'; broadcast(); return; }
   clearTimeout(flowTimer); S.running = true; S.msg = 'Next hand starting…'; broadcast();
   flowTimer = setTimeout(newHand, 2500);
@@ -106,10 +107,10 @@ function maybeStart() {
 
 function newHand() {
   P.forEach(p => { if (p.pending) { p.chips += p.pending; p.pending = 0; } });
-  const players = P.filter(p => p.chips > 0 && p.online > 0);
+  const players = P.filter(p => p.chips > 0 && p.online > 0 && !p.sitOut);
   if (players.length < 2) { S.running = false; S.actor = -1; S.msg = 'Waiting for at least 2 players with chips'; broadcast(); return; }
   S.inPlay = true; S.handNo++; S.board = []; S.street = 0; S.winners = []; S.curBet = BB; S.minR = BB;
-  P.forEach(p => Object.assign(p, { hole: [], bet: 0, total: 0, allIn: false, acted: false, show: false, last: '', inHand: p.chips > 0 && p.online > 0, startChips: p.chips }));
+  P.forEach(p => Object.assign(p, { hole: [], bet: 0, total: 0, allIn: false, acted: false, show: false, last: '', pre: '', inHand: p.chips > 0 && p.online > 0 && !p.sitOut, startChips: p.chips }));
   P.forEach(p => { p.folded = !p.inHand; });
   shuffle();
   S.dealer = nextSeat(S.dealer, p => p.inHand);
@@ -126,8 +127,14 @@ function turn() {
   clearTimeout(turnTimer);
   if (S.actor < 0) return broadcast();
   S.turnEnds = Date.now() + TURN_MS;
+  const who = S.actor, hand = S.handNo, ap = P[who], owe = S.curBet - ap.bet;
+  // pre-selected boxes and sit out: act for the player right away
+  let auto = '';
+  if (ap.sitOut || ap.pre === 'checkfold') auto = owe > 0 ? 'fold' : 'check';
+  else if (ap.pre === 'check') { if (owe > 0) ap.pre = ''; else auto = 'check'; }
+  else if (ap.pre === 'callany') auto = owe > 0 ? 'call' : 'check';
   broadcast();
-  const who = S.actor, hand = S.handNo;
+  if (auto) { turnTimer = setTimeout(() => { if (S.actor === who && S.handNo === hand) act(who, auto); }, 600); return; }
   turnTimer = setTimeout(() => {
     if (S.actor !== who || S.handNo !== hand) return;
     const p = P[who]; act(who, S.curBet > p.bet ? 'fold' : 'check');
@@ -163,7 +170,7 @@ function advance() {
 }
 
 function nextStreet() {
-  P.forEach(p => { p.bet = 0; p.acted = false; if (inHand(p) && !p.allIn) p.last = ''; });
+  P.forEach(p => { p.bet = 0; p.acted = false; if (p.pre !== 'checkfold') p.pre = ''; if (inHand(p) && !p.allIn) p.last = ''; });
   S.curBet = 0; S.minR = BB; S.street++;
   if (S.street === 1) S.board.push(S.deck.pop(), S.deck.pop(), S.deck.pop());
   else if (S.street <= 3) S.board.push(S.deck.pop());
@@ -212,7 +219,7 @@ function view(seat) {
     running: !!S.inPlay, turnLeft: S.actor >= 0 ? Math.max(0, S.turnEnds - Date.now()) : 0, sb: SB, bb: BB, minBuyin: MIN_BUYIN, paid: S.paid,
     seats: P.map(p => ({
       name: p.name, email: p.email, chips: p.chips, bought: p.bought, rebuys: p.rebuys, pending: p.pending, online: p.online > 0,
-      bet: p.bet, total: p.total, folded: p.folded, allIn: p.allIn, inHand: p.inHand, last: p.last, startChips: p.startChips,
+      bet: p.bet, total: p.total, folded: p.folded, allIn: p.allIn, inHand: p.inHand, last: p.last, startChips: p.startChips, sitOut: p.sitOut, pre: p.seat === seat ? p.pre : '',
       hole: (p.seat === seat || p.show) ? p.hole : (p.inHand && !p.folded ? p.hole.map(() => 'back') : []),
     })),
   };
@@ -243,6 +250,27 @@ io.on('connection', socket => {
     if (S.inPlay && p.inHand && !p.folded) p.pending += amt; else { p.chips += amt; p.startChips += amt; }
     S.msg = `${p.name} ${p.rebuys ? 'rebuys' : 'buys in'} for ${money(amt)}`;
     broadcast(); maybeStart();
+  });
+
+  socket.emit('chatlog', CHAT);
+  socket.on('chat', m => {
+    const t = String((m && m.t) || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+    if (!t) return;
+    const msg = { seat, name: p.name, t, at: Date.now() };
+    CHAT.push(msg); if (CHAT.length > 60) CHAT.shift();
+    io.emit('chat', msg);
+  });
+
+  socket.on('sitout', m => {
+    p.sitOut = !!(m && m.val); S.msg = p.sitOut ? `${p.name} sits out` : `${p.name} is back`;
+    if (p.sitOut && S.actor === seat && !S.dealing) act(seat, S.curBet > p.bet ? 'fold' : 'check'); else broadcast();
+    maybeStart();
+  });
+
+  socket.on('pre', m => {
+    const v = m && typeof m.val === 'string' ? m.val : '';
+    p.pre = ['checkfold', 'check', 'callany'].includes(v) ? v : '';
+    if (p.pre && S.actor === seat && !S.dealing) turn(); else broadcast();
   });
 
   socket.on('react', m => {
